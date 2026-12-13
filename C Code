@@ -1,0 +1,138 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
+
+const char* SSID = "MLabs-RC";
+const char* PASSWORD = "MLabsRC123";
+
+WiFiUDP udp;
+const int UDP_PORT = 4210;
+
+// Pins
+const int ESC_PIN = 4;
+const int SERVO_PIN = 3;
+
+// PWM settings
+const int PWM_FREQ = 50;
+const int PWM_RES = 14;
+
+// Motor settings
+const int IDLE_US = 1500;
+const int LIMIT_US = 2000;
+
+// Steering settings
+const int SERVO_CENTER = 1500;
+const int SERVO_MIN = 1000;
+const int SERVO_MAX = 2000;
+
+// Failsafe
+const unsigned long TIMEOUT_MS = 250;
+unsigned long lastCommand = 0;
+
+bool armed = false;
+
+void writePWM(int pin, int pulseWidth) {
+  uint32_t duty = round(
+    pulseWidth / 20000.0 * (1UL << PWM_RES)
+  );
+
+  ledcWrite(pin, duty);
+}
+
+void stopCar() {
+  writePWM(ESC_PIN, IDLE_US);
+  writePWM(SERVO_PIN, SERVO_CENTER);
+  armed = false;
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  if (!ledcAttach(ESC_PIN, PWM_FREQ, PWM_RES)) {
+    while (true) delay(1000);
+  }
+
+  writePWM(ESC_PIN, IDLE_US);
+
+  if (!ledcAttach(SERVO_PIN, PWM_FREQ, PWM_RES)) {
+    while (true) delay(1000);
+  }
+
+  stopCar();
+
+  // ESC arming delay
+  delay(3000);
+
+  // Create Wi-Fi network
+  WiFi.mode(WIFI_AP);
+
+  if (!WiFi.softAP(SSID, PASSWORD)) {
+    while (true) delay(1000);
+  }
+
+  if (!udp.begin(UDP_PORT)) {
+    while (true) delay(1000);
+  }
+
+  Serial.println("RC car Wi-Fi ready!");
+  Serial.println(WiFi.softAPIP());
+
+  lastCommand = millis();
+}
+
+void loop() {
+
+  // Stop if connection is lost
+  if (millis() - lastCommand > TIMEOUT_MS) {
+    stopCar();
+  }
+
+  int packetSize = udp.parsePacket();
+
+  if (packetSize > 0) {
+
+    char buffer[64];
+
+    if (packetSize >= sizeof(buffer)) {
+      while (udp.available()) udp.read();
+      return;
+    }
+
+    int len = udp.read(buffer, sizeof(buffer) - 1);
+
+    if (len > 0) {
+
+      buffer[len] = '\0';
+
+      int throttle;
+      int steering;
+      char extra;
+
+      if (sscanf(buffer, "%d,%d%c",
+                 &throttle, &steering, &extra) == 2) {
+
+        if (throttle >= IDLE_US &&
+            throttle <= LIMIT_US &&
+            steering >= SERVO_MIN &&
+            steering <= SERVO_MAX) {
+
+          // Require neutral before driving
+          if (throttle == IDLE_US) {
+            armed = true;
+          }
+
+          writePWM(
+            ESC_PIN,
+            armed ? throttle : IDLE_US
+          );
+
+          writePWM(SERVO_PIN, steering);
+
+          lastCommand = millis();
+        }
+      }
+    }
+  }
+
+  delay(1);
+}
